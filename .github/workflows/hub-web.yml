@@ -58,9 +58,13 @@ jobs:
       - name: Linux packages
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libudev-dev libssl-dev pkg-config
       - name: Build the tests
-        run: cargo test -p pdfcraft-web --no-run
+        run: |
+          cargo test -p pdfcraft-web --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .executable != null) | .executable' > test-bins.txt
+          cat test-bins.txt
       - name: Run the tests (each test binary at most 5 minutes)
-        run: timeout 300 cargo test -p pdfcraft-web -- --test-threads=4
+        run: |
+          while read -r bin; do timeout 300 "$bin" --test-threads=4; done < test-bins.txt
 
   web:
     name: web build and package
@@ -87,7 +91,10 @@ jobs:
           free -h
       - name: Build
         working-directory: apps/pdfcraft-web
-        run: trunk build --release
+        # wasm-opt -Oz on the main module alone outlasts the job's 25 minutes; -O1 keeps most of the gain.
+        run: |
+          sed -i 's/data-wasm-opt="[^"]*"/data-wasm-opt="1"/g' index.html
+          trunk build --release
       - name: Zip
         run: packaging/web/package.sh --skip-build
       - name: List the zip
