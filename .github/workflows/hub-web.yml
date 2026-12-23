@@ -21,7 +21,7 @@ env:
   # The release profile's thin LTO and few codegen units cost more build time than Studio gains.
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-  PDFCRAFT_VERSION: 0.23.2-hub.1
+  PDFCRAFT_VERSION: 0.23.2-hub.2
 
 jobs:
   check:

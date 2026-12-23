@@ -75,6 +75,15 @@ pub fn route(window: &mut dyn Window, method: &str, params: Value) -> Routed {
                 None => Routed::Channel("ui.command".into(), json!({"id": command, "params": args})),
             }
         }
+        // Hosts ask `{data: true}` for an inline PNG; this build's screenshot inlines one whenever `path` is left out
+        // (as `base64`) and refuses fields it doesn't know.
+        "ui.screenshot" => {
+            let mut params = params;
+            if let Some(p) = params.as_object_mut() {
+                p.remove("data");
+            }
+            Routed::Channel(method.into(), params)
+        }
         other => Routed::Channel(other.into(), params),
     }
 }
@@ -297,6 +306,15 @@ mod tests {
         assert!(!std::sync::Arc::ptr_eq(&before, &w.session.get(id).unwrap().bytes), "the window's document changed");
         let listed = answered(route(&mut w, "engine.execute", json!({"command": "comment_list"})));
         assert!(listed.to_string().contains("Checked"), "{listed}");
+    }
+
+    #[test]
+    fn a_screenshot_leaves_out_data() {
+        let mut w = window_with_blank_page();
+        match route(&mut w, "ui.screenshot", json!({"data": true, "region": [0, 0, 10, 10]})) {
+            Routed::Channel(method, params) => assert_eq!((method.as_str(), params), ("ui.screenshot", json!({"region": [0, 0, 10, 10]}))),
+            Routed::Answered(v) => panic!("answered {v}"),
+        }
     }
 
     #[test]
