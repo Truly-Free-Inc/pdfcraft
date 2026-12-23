@@ -88,6 +88,33 @@ pub fn route(window: &mut dyn Window, method: &str, params: Value) -> Routed {
     }
 }
 
+/// A screenshot while the page draws no frames (a hidden Studio tab): the window has nothing to capture, so
+/// this is page 1 of the active document, rendered by the automation tools, with a note saying so.
+pub fn page_look(window: &mut dyn Window) -> Value {
+    let Some(id) = window.active() else {
+        return json!({"ok": false, "error": "PdfCraft draws nothing while its Studio tab is hidden and has no document open. Show the tab to take a screenshot."});
+    };
+    let rendered = lend(window.session(), |a| a.call("page_render", &json!({"doc": id.0, "page": 1, "dpi": 96})));
+    match rendered.map(content) {
+        Ok(Value::Object(mut image)) if image.contains_key("pngBase64") => {
+            image.insert(
+                "note".into(),
+                json!("PdfCraft draws no frames while its Studio tab is hidden, so this is page 1 of the active document, not the window. Render another page with page_render."),
+            );
+            ok(Value::Object(image))
+        }
+        Ok(Value::Array(parts)) => match parts.into_iter().find(|p| p.get("pngBase64").is_some()) {
+            Some(mut image) => {
+                image["note"] = json!("PdfCraft draws no frames while its Studio tab is hidden, so this is page 1 of the active document, not the window. The render has warnings: call page_render to see them.");
+                ok(image)
+            }
+            None => json!({"ok": false, "error": "page_render returned no image"}),
+        },
+        Ok(_) => json!({"ok": false, "error": "page_render returned no image"}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
+    }
+}
+
 fn ok(result: Value) -> Value {
     json!({"ok": true, "result": result})
 }
@@ -315,6 +342,15 @@ mod tests {
             Routed::Channel(method, params) => assert_eq!((method.as_str(), params), ("ui.screenshot", json!({"region": [0, 0, 10, 10]}))),
             Routed::Answered(v) => panic!("answered {v}"),
         }
+    }
+
+    #[test]
+    fn a_hidden_look_renders_page_one() {
+        let mut w = window_with_blank_page();
+        let look = page_look(&mut w);
+        assert_eq!(look["ok"], json!(true), "{look}");
+        assert!(look["result"]["pngBase64"].as_str().is_some_and(|png| png.starts_with("iVBOR")), "{look}");
+        assert!(look["result"]["note"].as_str().unwrap().contains("hidden"));
     }
 
     #[test]

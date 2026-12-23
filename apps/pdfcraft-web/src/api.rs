@@ -53,6 +53,9 @@ mod web {
     /// How often a waiting call looks for the app's reply while frames run, in milliseconds (about a frame).
     const POLL_MS: i32 = 16;
 
+    /// No frame for this long means the page is hidden.
+    const HIDDEN_AFTER_S: f64 = 1.0;
+
     thread_local! {
         static LAST_ANSWERED: Cell<f64> = const { Cell::new(0.0) };
     }
@@ -86,6 +89,12 @@ mod web {
         let request: Request = Rc::new(move |method: String, params: Value| {
             if method == "app.health" {
                 return Box::pin(async move { json!({"ok": true, "result": health()}) });
+            }
+            // A hidden page draws no frames, so a window capture would wait them out: render the page instead.
+            if method == "ui.screenshot" && pump::since_frame() >= HIDDEN_AFTER_S {
+                if let Some(reply) = pump::with_app(|app, ctx| engine::page_look(&mut AppWindow { app, ctx })) {
+                    return Box::pin(async move { reply });
+                }
             }
             let routed = pump::with_app(|app, ctx| {
                 let routed = engine::route(&mut AppWindow { app, ctx }, &method, params.clone());
