@@ -20,8 +20,12 @@ craft-web-host = { git = "https://github.com/storytold/craft-libs", rev = "9888a
 eframe = { workspace = true, features = ["default_fonts", "glow", "persistence", "accesskit"] }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 serde_json = { workspace = true }
+# The Hub's Studio (Truly-Free-Inc fork): `engine.*` runs the automation tools on the window's session.
+pdfcraft-automation = { workspace = true }
+pdfcraft-engine = { workspace = true }
+base64 = "0.23"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "Url", "UrlSearchParams", "Response", "Event", "MessageEvent", "EventTarget", "CustomEvent", "CustomEventInit", "MessageChannel", "MessagePort", "Performance"] }
 js-sys = "0.3"

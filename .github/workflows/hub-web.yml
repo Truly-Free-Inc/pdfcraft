@@ -1,0 +1,100 @@
+# The browser build for The Hub's Studio (Truly-Free-Inc fork): a wasm check, the bridge's unit
+# tests and packaging/web/package.sh, with the zip uploaded as an artifact. No signing secrets or
+# other platforms. The release goes to Truly-Free-Inc/hub-studio by hand, as `pdfcraft-v<version>`.
+name: hub web build
+
+on:
+  push:
+    branches: [hub-studio-bridge]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-web-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The release profile's thin LTO and few codegen units cost more build time than Studio gains.
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  PDFCRAFT_VERSION: 0.23.2-hub.1
+
+jobs:
+  check:
+    name: wasm check
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hub-check
+          cache-on-failure: true
+      - name: cargo check (wasm32)
+        run: cargo check --target wasm32-unknown-unknown -p pdfcraft-web
+
+  tests:
+    name: bridge tests
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hub-tests
+          cache-on-failure: true
+      - name: Linux packages
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libudev-dev libssl-dev pkg-config
+      - name: Build the tests
+        run: cargo test -p pdfcraft-web --no-run
+      - name: Run the tests (each test binary at most 5 minutes)
+        run: timeout 300 cargo test -p pdfcraft-web -- --test-threads=4
+
+  web:
+    name: web build and package
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: hub-web
+          cache-on-failure: true
+      - name: Install trunk
+        run: |
+          curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$HOME/.cargo/bin" trunk
+          trunk --version
+      - name: Add swap for the wasm build
+        run: |
+          sudo fallocate -l 6G /mnt/hub-swap && sudo chmod 600 /mnt/hub-swap && sudo mkswap /mnt/hub-swap && sudo swapon /mnt/hub-swap
+          free -h
+      - name: Build
+        working-directory: apps/pdfcraft-web
+        run: trunk build --release
+      - name: Zip
+        run: packaging/web/package.sh --skip-build
+      - name: List the zip
+        run: unzip -l dist/release/pdfcraft-web-*.zip | tail -40
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfcraft-web
+          path: dist/release/pdfcraft-web-*.zip
+          if-no-files-found: error
+          retention-days: 30

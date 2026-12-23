@@ -165,6 +165,11 @@ impl Automation {
         &self.session
     }
 
+    /// The session the tools work on, so a caller can lend its own (an open window's) for a call.
+    pub fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
     /// Save `bytes` that a caller writes on the session's behalf, such as `pdfcraft-cli run`
     /// saving a rendered page. With a root, it is confined like a tool's own output (a relative
     /// path resolves inside it). Written atomically either way (#2166), except to something

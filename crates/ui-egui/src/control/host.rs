@@ -33,7 +33,7 @@ impl crate::PdfCraftApp {
     }
 
     /// `ui.state`: what an agent needs to aim its next request.
-    pub(crate) fn state(&self, ctx: &egui::Context) -> Value {
+    pub fn state(&self, ctx: &egui::Context) -> Value {
         let active = self.active.and_then(|i| self.views.get(i));
         let docs: Vec<Value> = self
             .views
@@ -181,7 +181,7 @@ impl crate::PdfCraftApp {
     }
 
     /// `ui.commands`: every registered command, whether it can run now and its shortcut.
-    pub(crate) fn commands(&self) -> Value {
+    pub fn commands(&self) -> Value {
         let mut list: Vec<Value> = pdfcraft_engine::commands::COMMANDS
             .iter()
             .map(|c| json!({ "id": c.id, "label": c.label, "menu": c.menu, "enabled": self.command_enabled(c), "shortcut": c.shortcut_for(cfg!(target_os = "macos")).map(|s| s.label(cfg!(target_os = "macos"))) }))

@@ -1,12 +1,12 @@
-//! `window.pdfcraft`: the page command API (`craft-web-api`, storytold/craft-libs#413) over the app's
-//! UI control channel (`craft::automation::ControlChannel`), opt-in with `?control`.
+//! `window.pdfcraft`: the page command API (`craft-web-api`, storytold/craft-libs#413), opt-in with
+//! `?control`.
 //!
 //! The crate owns the JavaScript side (`request`, `execute`, `commands`, `docInspect`, `uiInspect`,
-//! `screenshot`, as promises with a timeout). This module is PdfCraft's part: a [`Request`] that
-//! sends each call to the app as a `ControlRequest` and waits for its `ControlResponse`, and the table that
-//! names PdfCraft's methods: its control channel drives the UI, so `commands` is `ui.commands`,
-//! `execute` runs a registry command with `ui.command`, `docInspect` is `ui.state` and `uiInspect`
-//! is `ui.inspect`.
+//! `screenshot`, as promises with a timeout). This module is PdfCraft's part, with the desktop
+//! control-server method names every Craft web build shares: `engine.commands`, `engine.execute` and
+//! `document.inspect` run PdfCraft's automation tools on the open documents (`crate::engine`), and the
+//! UI control channel (`craft::automation::ControlChannel`) answers `ui.*`, registry commands included
+//! (`engine.execute` of `file.save` is `ui.command`).
 //!
 //! The channel keeps the accessibility tree of every frame, so it is off unless the page asks for it
 //! (`?control`), as FigCraft's is. A call that gets no reply in `REPLY_DEADLINE` is withdrawn through
@@ -30,6 +30,7 @@ pub use web::install;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
+    use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
@@ -37,66 +38,131 @@ mod web {
     use craft::automation::{ControlRequest, ControlResponse, Dispatch};
     use craft_web_api::methods::Methods;
     use craft_web_api::page::{PageApi, Request};
+    use pdfcraft_engine::{DocId, Session};
+    use pdfcraft_ui_egui::PdfCraftApp;
     use serde_json::{Value, json};
     use wasm_bindgen_futures::JsFuture;
 
     use super::command_params;
+    use crate::engine::{self, Routed};
+    use crate::pump;
 
     /// The app id in `window.<app>`.
     const APP: &str = "pdfcraft";
 
-    /// How often a waiting call looks for the app's reply, in milliseconds (about a frame).
+    /// How often a waiting call looks for the app's reply while frames run, in milliseconds (about a frame).
     const POLL_MS: i32 = 16;
 
-    /// PdfCraft's control methods behind each function.
-    fn methods() -> Methods {
-        Methods {
-            commands: Some("ui.commands"),
-            execute: Some("ui.command"),
-            doc_inspect: Some("ui.state"),
-            ui_inspect: Some("ui.inspect"),
-            screenshot: Some("ui.screenshot"),
+    thread_local! {
+        static LAST_ANSWERED: Cell<f64> = const { Cell::new(0.0) };
+    }
+
+    /// The window as `engine` sees it.
+    struct AppWindow<'a> {
+        app: &'a mut PdfCraftApp,
+        ctx: &'a egui::Context,
+    }
+
+    impl engine::Window for AppWindow<'_> {
+        fn session(&mut self) -> &mut Session {
+            &mut self.app.session
+        }
+        fn active(&self) -> Option<DocId> {
+            self.app.active_ids().map(|(_, id)| id)
+        }
+        fn registry(&self) -> Value {
+            self.app.commands()
+        }
+        fn adopt(&mut self, name: String, bytes: Vec<u8>) -> Result<(), String> {
+            self.app.open_bytes(self.ctx, &name, None, bytes)
         }
     }
 
-    /// Put `window.pdfcraft` on the page, sending its calls to the app on `requests` (the app
-    /// holds the other end, `attach_control`). An existing `window.pdfcraft` keeps the functions
-    /// it already has.
+    /// Put `window.pdfcraft` on the page: the Hub's methods (`engine.commands`, `engine.execute`,
+    /// `document.inspect`, `app.health`) are answered here between frames (`engine`), the rest go to the
+    /// app on `requests` (the app holds the other end, `attach_control`). An existing `window.pdfcraft`
+    /// keeps the functions it already has.
     pub fn install(requests: Sender<ControlRequest>) {
-        let request: Request = Rc::new(move |method, params| {
+        let request: Request = Rc::new(move |method: String, params: Value| {
+            if method == "app.health" {
+                return Box::pin(async move { json!({"ok": true, "result": health()}) });
+            }
+            let routed = pump::with_app(|app, ctx| {
+                let routed = engine::route(&mut AppWindow { app, ctx }, &method, params.clone());
+                ctx.request_repaint();
+                routed
+            });
+            let (method, params) = match routed {
+                Some(Routed::Answered(reply)) => {
+                    // Edits are reported (dirty) by the app's next logic, which a hidden page runs on the pump.
+                    pump::kick();
+                    LAST_ANSWERED.with(|t| t.set(js_sys::Date::now()));
+                    return Box::pin(async move { reply });
+                }
+                Some(Routed::Channel(method, params)) => (method, params),
+                None if engine_method(&method) => {
+                    return Box::pin(async move { json!({"ok": false, "error": "PdfCraft is still starting or busy; try again in a moment"}) });
+                }
+                None => (method, params),
+            };
             let params = if method == "ui.command" { command_params(params) } else { params };
             let (control, replies) = ControlRequest::new(method, params);
             let control = control.with_deadline();
             let dispatch = control.dispatch.clone();
             // A send that fails drops the request with its reply sender, so `wait` ends at once
             // with "the app dropped the request".
-            let _ = requests.send(control);
+            if requests.send(control).is_ok() {
+                pump::kick();
+            }
             Box::pin(wait(replies, dispatch))
         });
-        if let Err(e) = Rc::new(PageApi::new(APP, methods(), request)).install() {
+        if let Err(e) = Rc::new(PageApi::new(APP, Methods::default(), request)).install() {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: couldn't install window.{APP}: {e:?}").into());
         }
     }
 
-    /// The app's reply (already the protocol's `{ok, result}` object), polled about once a frame.
-    /// When [`REPLY_DEADLINE`] passes first, the call gives up through its [`Dispatch`], which says
-    /// whether the command may still run.
+    fn engine_method(method: &str) -> bool {
+        matches!(method, "engine.commands" | "engine.execute" | "document.inspect")
+    }
+
+    /// `app.health`: answered at once by the page itself, so a host can tell a busy or stuck app from a
+    /// missing one. Times are epoch milliseconds (0 = never); `sinceFrameS` is large while no frames draw.
+    fn health() -> Value {
+        json!({
+            "now": js_sys::Date::now(),
+            "lastAnsweredAt": LAST_ANSWERED.with(Cell::get),
+            "sinceFrameS": pump::since_frame(),
+            "pumpTicks": pump::ticks(),
+        })
+    }
+
+    /// The app's reply (already the protocol's `{ok, result}` object). Looked for about once a frame,
+    /// and after each pump tick while no frames draw (a hidden page's timers are throttled). When
+    /// [`REPLY_DEADLINE`] passes first, the call gives up through its [`Dispatch`], which says whether
+    /// the command may still run.
     async fn wait(replies: Receiver<ControlResponse>, dispatch: Dispatch) -> Value {
         let give_up_at = js_sys::Date::now() + REPLY_DEADLINE.as_millis() as f64;
         loop {
             match replies.try_recv() {
-                Ok(reply) => return reply,
+                Ok(reply) => {
+                    LAST_ANSWERED.with(|t| t.set(js_sys::Date::now()));
+                    return reply;
+                }
                 Err(TryRecvError::Empty) if js_sys::Date::now() >= give_up_at => return json!({"ok": false, "error": dispatch.give_up()}),
-                Err(TryRecvError::Empty) => sleep(POLL_MS).await,
+                Err(TryRecvError::Empty) => next_look().await,
                 Err(TryRecvError::Disconnected) => return json!({"ok": false, "error": "the app dropped the request"}),
             }
         }
     }
 
-    async fn sleep(ms: i32) {
+    async fn next_look() {
+        let hidden = pump::since_frame() >= 0.1;
         let promise = js_sys::Promise::new(&mut |resolve, _| {
             if let Some(window) = web_sys::window() {
-                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, POLL_MS);
+            }
+            if hidden {
+                pump::on_tick(resolve);
             }
         });
         let _ = JsFuture::from(promise).await;

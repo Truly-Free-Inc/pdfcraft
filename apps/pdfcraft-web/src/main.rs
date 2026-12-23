@@ -7,6 +7,10 @@
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", test))]
+mod engine;
+#[cfg(target_arch = "wasm32")]
+mod pump;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -17,7 +21,9 @@ fn main() {
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
         let Some(canvas) = app_canvas() else { return };
-        let started = eframe::WebRunner::new()
+        let runner = eframe::WebRunner::new();
+        pump::set_runner(runner.clone());
+        let started = runner
             .start(
                 canvas,
                 options,
@@ -26,7 +32,12 @@ fn main() {
                     let settings = pdfcraft_ui_egui::settings::open();
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
                     let ctx = cc.egui_ctx.clone();
-                    let wake = craft::host::Wake::new(move || ctx.request_repaint());
+                    // A page that draws no frames (a hidden iframe) still runs the app's logic (`pump`).
+                    pump::install(ctx.clone());
+                    let wake = craft::host::Wake::new(move || {
+                        ctx.request_repaint();
+                        pump::kick();
+                    });
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
                     let (intake, opens) = craft::platform::open::FileIntake::new(wake.clone());
                     // Picks read the browser's files, holding at most `MAX_OPEN_BYTES` until they are taken; saves go
@@ -157,7 +168,7 @@ async fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
 #[cfg(target_arch = "wasm32")]
 fn app_canvas() -> Option<web_sys::HtmlCanvasElement> {
     use eframe::wasm_bindgen::JsCast;
-    web_sys::window()?.document()?.get_element_by_id("pdfcraft").and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+    web_sys::window()?.document()?.get_element_by_id("pdfcraft_canvas").and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
 }
 
 /// Host modes: how the page embedding PdfCraft passes files in and takes saves back. The messages

@@ -718,7 +718,24 @@ impl PdfCraftApp {
     }
 }
 
+impl PdfCraftApp {
+    /// A frame's `logic` for a page that draws no frames (a hidden iframe stops
+    /// `requestAnimationFrame`), so host opens and control requests are still answered. The same work
+    /// eframe runs for a hidden window.
+    pub fn logic_without_frame(&mut self, ctx: &egui::Context) {
+        self.begin_logic();
+        self.guarded_frame(ctx, |app| app.logic_unguarded(ctx));
+        self.run_close_path(ctx);
+    }
+}
+
 impl eframe::App for PdfCraftApp {
+    /// Lets the web page reach the app between frames (`WebRunner::app_mut`).
+    #[cfg(target_arch = "wasm32")]
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(&mut *self)
+    }
+
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.prepare_raw_input(ctx, raw);
